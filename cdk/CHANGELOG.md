@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.3.1](https://github.com/flipboxlabs/aws-audit/compare/cdk-v2.3.0...cdk-v2.3.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* answer a path parameter that isn't UTF-8 with a 400 however it was routed ([7e0b1ed](https://github.com/flipboxlabs/aws-audit/commit/7e0b1ed89894392a9af4b31603642bf9ea79783d))
+* decode REST path parameters, so ids with @ or : are found ([44c9709](https://github.com/flipboxlabs/aws-audit/commit/44c97095d508cb2a4a654fd9a1970d89023c4934))
+* decode REST path parameters, so ids with @ or : are found ([d069448](https://github.com/flipboxlabs/aws-audit/commit/d0694483a762a68d4e76638f9a0fb0cdb236c1d3)), closes [#162](https://github.com/flipboxlabs/aws-audit/issues/162)
+
 ## [2.3.0](https://github.com/flipboxlabs/aws-audit/compare/cdk-v2.2.0...cdk-v2.3.0) (2026-11-20)
 
 
