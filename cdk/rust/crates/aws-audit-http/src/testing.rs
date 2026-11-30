@@ -98,12 +98,13 @@ pub fn request(fixture: &Value) -> Request {
         .expect("a request method");
     let path = fixture["request"]["path"].as_str().expect("a request path");
 
-    // A parameter's value is its segment of the path, decoded as API Gateway does
+    // A parameter's value is its segment of the path, left percent-encoded as
+    // API Gateway leaves it for a REST API
     let segments: Vec<&str> = path.split('/').collect();
     let mut params = Map::new();
     for (index, segment) in resource.split('/').enumerate() {
         if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            let value = percent_decode(segments.get(index).copied().unwrap_or_default());
+            let value = segments.get(index).copied().unwrap_or_default();
             params.insert(name.to_owned(), json!(value));
         }
     }
@@ -141,13 +142,6 @@ pub fn request(fixture: &Value) -> Request {
     serde_json::from_value::<LambdaRequest>(event)
         .expect("a REST proxy event")
         .into()
-}
-
-fn percent_decode(segment: &str) -> String {
-    percent_encoding::percent_decode_str(segment)
-        .decode_utf8()
-        .expect("a UTF-8 path")
-        .into_owned()
 }
 
 /// A response in the fixtures' shape: `{statusCode, contentType, body}`, with the
