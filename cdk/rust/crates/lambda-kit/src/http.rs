@@ -337,13 +337,9 @@ impl<S: Send + Sync + 'static> Router<S> {
     /// Answers a request. Never fails: an error is answered as its status, and
     /// anything but an [`HttpError`] is logged and answered as a 500.
     pub async fn handle(&self, request: Request) -> Response<Body> {
-        let Some((route, params)) = self.resolve(&request) else {
-            return HttpError::not_found(format!(
-                "Route {} for method {} not found",
-                request.raw_http_path(),
-                request.method()
-            ))
-            .to_response();
+        let (route, params) = match self.resolve(&request) {
+            Ok(resolved) => resolved,
+            Err(error) => return error.to_response(),
         };
 
         let request = HttpRequest { request, params };
@@ -357,8 +353,12 @@ impl<S: Send + Sync + 'static> Router<S> {
         }
     }
 
-    /// The request's route and its path parameters.
-    fn resolve(&self, request: &Request) -> Option<(&Route<S>, HashMap<String, String>)> {
+    /// The request's route and its decoded path parameters: a 404 when no route
+    /// matches, a 400 when a parameter isn't UTF-8 once decoded.
+    fn resolve(
+        &self,
+        request: &Request,
+    ) -> std::result::Result<(&Route<S>, HashMap<String, String>), HttpError> {
         let routes = self
             .routes
             .iter()
@@ -367,16 +367,7 @@ impl<S: Send + Sync + 'static> Router<S> {
         if let Some(resource) = routed_resource(request) {
             let route = routes.clone().find(|route| route.template == resource);
             if let Some(route) = route {
-                let params = request
-                    .path_parameters_ref()
-                    .map(|params| {
-                        params
-                            .iter()
-                            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                return Some((route, params));
+                return Ok((route, routed_params(request)?));
             }
         }
 
@@ -388,6 +379,13 @@ impl<S: Send + Sync + 'static> Router<S> {
         routes
             .into_iter()
             .find_map(|route| Some((route, route.matches(&segments)?)))
+            .ok_or_else(|| {
+                HttpError::not_found(format!(
+                    "Route {} for method {} not found",
+                    request.raw_http_path(),
+                    request.method()
+                ))
+            })
     }
 }
 
@@ -426,6 +424,39 @@ fn routed_resource(request: &Request) -> Option<String> {
         #[allow(unreachable_patterns)]
         _ => None,
     }
+}
+
+/// The path parameters API Gateway matched, decoded.
+///
+/// A REST API leaves them percent-encoded, e.g. `someone%40example.com`; an HTTP
+/// API has already decoded them.
+fn routed_params(request: &Request) -> std::result::Result<HashMap<String, String>, HttpError> {
+    let encoded = matches!(
+        request.request_context_ref(),
+        Some(RequestContext::ApiGatewayV1(_))
+    );
+    let Some(params) = request.path_parameters_ref() else {
+        return Ok(HashMap::new());
+    };
+
+    params
+        .iter()
+        .map(|(name, value)| {
+            let value = if encoded {
+                percent_decode_str(value)
+                    .decode_utf8()
+                    .map_err(|_| {
+                        HttpError::bad_request(format!(
+                            "Path parameter {name} isn't UTF-8 once decoded"
+                        ))
+                    })?
+                    .into_owned()
+            } else {
+                value.to_owned()
+            };
+            Ok((name.to_owned(), value))
+        })
+        .collect()
 }
 
 /// Why the runtime stopped, or a Lambda's init failed: any error.
@@ -493,7 +524,8 @@ mod tests {
             .get("/fail", |_, _| async move { Err(QueryFailed(Reset))? })
     }
 
-    /// A REST (v1) proxy event, as API Gateway sends it.
+    /// A REST (v1) proxy event, as API Gateway sends it: path parameters are
+    /// their segments of the path, still percent-encoded.
     fn request(
         method: &str,
         resource: Option<&str>,
@@ -505,8 +537,7 @@ mod tests {
             let values: Vec<&str> = path.split('/').collect();
             for (index, segment) in resource.split('/').enumerate() {
                 if let Some(name) = segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                    let value = percent_decode_str(values[index]).decode_utf8().unwrap();
-                    params.insert(name.to_owned(), json!(value));
+                    params.insert(name.to_owned(), json!(values[index]));
                 }
             }
         }
@@ -560,6 +591,36 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(content_type.as_deref(), Some("application/json"));
         assert_eq!(body, json!({ "state": "state", "id": "a/b" }));
+    }
+
+    #[tokio::test]
+    async fn decodes_the_path_parameters_api_gateway_matched() {
+        let (status, _, body) = answer(request(
+            "GET",
+            Some("/orders/{id}"),
+            "/orders/someone%40example.com",
+            &[],
+        ))
+        .await;
+
+        assert_eq!(status, 200);
+        assert_eq!(body["id"], "someone@example.com");
+    }
+
+    #[tokio::test]
+    async fn answers_a_path_parameter_that_isnt_utf8_with_a_400() {
+        let (status, _, body) =
+            answer(request("GET", Some("/orders/{id}"), "/orders/%FF", &[])).await;
+
+        assert_eq!(status, 400);
+        assert_eq!(
+            body,
+            json!({
+                "statusCode": 400,
+                "error": "BadRequestError",
+                "message": "Path parameter id isn't UTF-8 once decoded",
+            })
+        );
     }
 
     #[tokio::test]

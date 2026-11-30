@@ -134,7 +134,6 @@ dependencies = [
  "jsonschema",
  "lambda-kit",
  "lambda_http",
- "percent-encoding",
  "serde_json",
  "thiserror",
 ]

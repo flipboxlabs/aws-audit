@@ -100,3 +100,38 @@ async fn finds_a_numeric_target_id_by_its_string_form() {
     assert_eq!(other.answer["statusCode"], 404);
     assert_eq!(other.failures, Vec::<String>::new());
 }
+
+/// API Gateway leaves a REST path parameter percent-encoded, so an id with an `@`
+/// arrives as `%40`.
+#[tokio::test(start_paused = true)]
+async fn finds_a_target_id_sent_percent_encoded() {
+    let fixture = json!({
+        "route": "GET /apps/{app}/objects/{object}/{item}/{audit}",
+        "request": { "method": "GET", "path": "/apps/App1/objects/Order/someone%40example.com/audit-1" },
+        "calls": [{
+            "service": "DynamoDB",
+            "command": "GetItem",
+            "input": { "TableName": "TEST-Contract-Audit-v2", "Key": { "PK": { "S": "-#App1#Order#audit-1" }, "SK": { "S": "audit" } } },
+            "output": { "Item": {
+                "PK": { "S": "-#App1#Order#audit-1" },
+                "SK": { "S": "audit" },
+                "id": { "S": "audit-1" },
+                "status": { "S": "success" },
+                "tier": { "N": "2" },
+                "operation": { "S": "createOrder" },
+                "target": { "M": {
+                    "app": { "S": "App1" },
+                    "type": { "S": "Order" },
+                    "id": { "S": "someone@example.com" },
+                }},
+                "createdAt": { "S": "2026-01-02T03:04:05.678Z" },
+                "updatedAt": { "S": "2026-01-02T03:04:05.678Z" },
+            }},
+        }],
+    });
+
+    let found = replay("encoded", &fixture, contract_router).await;
+    assert_eq!(found.answer["statusCode"], 200, "{:?}", found.answer);
+    assert_eq!(found.answer["body"]["target"]["id"], "someone@example.com");
+    assert_eq!(found.failures, Vec::<String>::new());
+}
